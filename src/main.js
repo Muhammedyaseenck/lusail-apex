@@ -11,7 +11,7 @@ app.appendChild(hud)
 
 const hint = document.createElement('div')
 hint.id = 'hint'
-hint.textContent = 'W / A / S / D or arrows to drive  |  R to reset'
+hint.textContent = 'W / A / S / D or arrows to drive  |  R reset  |  1 Formula  |  2 Superbike'
 app.appendChild(hint)
 
 const warning = document.createElement('div')
@@ -22,6 +22,7 @@ app.appendChild(warning)
 const lapPanel = document.createElement('div')
 lapPanel.id = 'laps'
 lapPanel.innerHTML = `
+  <div><span>MACHINE</span><b id="lap-vehicle">-</b></div>
   <div><span>LAP</span><b id="lap-count">-</b></div>
   <div><span>TIME</span><b id="lap-time">--:--.---</b></div>
   <div><span>LAST</span><b id="lap-last">--:--.---</b></div>
@@ -29,10 +30,32 @@ lapPanel.innerHTML = `
 `
 app.appendChild(lapPanel)
 
+const vehicleEl = lapPanel.querySelector('#lap-vehicle')
 const lapCountEl = lapPanel.querySelector('#lap-count')
 const lapTimeEl = lapPanel.querySelector('#lap-time')
 const lapLastEl = lapPanel.querySelector('#lap-last')
 const lapBestEl = lapPanel.querySelector('#lap-best')
+
+// Start menu
+const menu = document.createElement('div')
+menu.id = 'menu'
+menu.innerHTML = `
+  <h1>LUSAIL APEX</h1>
+  <p>Choose your machine</p>
+  <div class="choices">
+    <button data-vehicle="formula">
+      <strong>Formula Car</strong>
+      <span>Higher top speed and strong braking. Stable and fast on the straights.</span>
+      <em>PRESS 1</em>
+    </button>
+    <button data-vehicle="superbike">
+      <strong>Superbike</strong>
+      <span>Quick acceleration and sharp turning. Leans into every corner.</span>
+      <em>PRESS 2</em>
+    </button>
+  </div>
+`
+app.appendChild(menu)
 
 // Turns seconds into m:ss.mmm
 function formatTime(seconds) {
@@ -221,45 +244,142 @@ for (let x = -range; x <= range; x += spacing) {
 markers.count = markerCount
 scene.add(markers)
 
-// ---------- Placeholder car ----------
+// ---------- Vehicle models ----------
+const mat = (color) => new THREE.MeshStandardMaterial({ color })
+
+function addBox(parent, size, color, position) {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), mat(color))
+  mesh.position.set(...position)
+  parent.add(mesh)
+  return mesh
+}
+
+// A wheel is a cylinder turned on its side (axle along the X axis)
+function addWheel(parent, x, y, z, radius, width) {
+  const wheel = new THREE.Mesh(
+    new THREE.CylinderGeometry(radius, radius, width, 20),
+    mat(0x15151a)
+  )
+  wheel.rotation.z = Math.PI / 2
+  wheel.position.set(x, y, z)
+  parent.add(wheel)
+}
+
+const MAROON = 0x8a1538
+const WHITE = 0xffffff
+const DARK = 0x16161c
+
+// The front of every vehicle points toward -Z
+function buildFormula() {
+  const root = new THREE.Group()
+
+  addBox(root, [1.1, 0.5, 3.0], MAROON, [0, 0.55, 0.1]) // main body
+  addBox(root, [0.6, 0.35, 1.4], MAROON, [0, 0.45, -1.9]) // nose
+  addBox(root, [0.5, 0.4, 1.4], MAROON, [0.75, 0.5, 0.3]) // right sidepod
+  addBox(root, [0.5, 0.4, 1.4], MAROON, [-0.75, 0.5, 0.3]) // left sidepod
+  addBox(root, [0.5, 0.45, 1.0], DARK, [0, 0.95, 0.5]) // airbox
+
+  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 16), mat(WHITE))
+  helmet.position.set(0, 0.95, -0.1)
+  root.add(helmet)
+
+  // Front wing
+  addBox(root, [2.1, 0.07, 0.5], DARK, [0, 0.2, -2.5])
+  addBox(root, [0.06, 0.25, 0.5], WHITE, [1.05, 0.3, -2.5])
+  addBox(root, [0.06, 0.25, 0.5], WHITE, [-1.05, 0.3, -2.5])
+
+  // Rear wing
+  addBox(root, [1.6, 0.07, 0.5], DARK, [0, 1.15, 1.75])
+  addBox(root, [0.06, 0.5, 0.5], WHITE, [0.8, 1.0, 1.75])
+  addBox(root, [0.06, 0.5, 0.5], WHITE, [-0.8, 1.0, 1.75])
+  addBox(root, [0.1, 0.5, 0.1], DARK, [0, 0.9, 1.6])
+
+  // Wheels: front are narrower than rear
+  addWheel(root, 0.9, 0.36, -1.6, 0.36, 0.4)
+  addWheel(root, -0.9, 0.36, -1.6, 0.36, 0.4)
+  addWheel(root, 0.9, 0.38, 1.4, 0.38, 0.5)
+  addWheel(root, -0.9, 0.38, 1.4, 0.38, 0.5)
+
+  return root
+}
+
+function buildSuperbike() {
+  const root = new THREE.Group()
+
+  // Everything that leans lives in this group, pivoting at ground level
+  const lean = new THREE.Group()
+  root.add(lean)
+  root.userData.lean = lean
+
+  addWheel(lean, 0, 0.38, -0.95, 0.38, 0.16)
+  addWheel(lean, 0, 0.38, 0.95, 0.38, 0.18)
+
+  addBox(lean, [0.35, 0.45, 1.5], MAROON, [0, 0.7, 0.1]) // engine and frame
+  addBox(lean, [0.45, 0.5, 0.7], MAROON, [0, 0.85, -0.7]) // front fairing
+  addBox(lean, [0.38, 0.22, 0.6], WHITE, [0, 1.05, -0.1]) // fuel tank
+  addBox(lean, [0.3, 0.12, 0.6], DARK, [0, 1.0, 0.6]) // seat
+  addBox(lean, [0.3, 0.25, 0.5], MAROON, [0, 1.05, 0.95]) // tail
+  addBox(lean, [0.08, 0.6, 0.08], DARK, [0, 0.65, -0.95]) // front fork
+  addBox(lean, [0.7, 0.06, 0.06], DARK, [0, 1.2, -0.6]) // handlebars
+
+  // Rider, crouched forward
+  const torso = addBox(lean, [0.4, 0.6, 0.35], DARK, [0, 1.45, 0.1])
+  torso.rotation.x = -0.9
+  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 16), mat(WHITE))
+  helmet.position.set(0, 1.7, -0.3)
+  lean.add(helmet)
+
+  return root
+}
+
+// Each vehicle is just data (handling numbers) plus a function that builds its model.
+// Speeds are in metres per second.
+const vehicles = {
+  formula: {
+    name: 'Formula Car',
+    build: buildFormula,
+    cameraDistance: 10,
+    cameraHeight: 4.5,
+    maxLean: 0,
+    config: {
+      maxSpeed: 58,
+      reverseMaxSpeed: 10,
+      acceleration: 26,
+      braking: 55,
+      friction: 6,
+      turnRate: 1.9,
+      highSpeedSteering: 0.45,
+      offTrackMaxSpeed: 16,
+      offTrackDrag: 30,
+    },
+  },
+  superbike: {
+    name: 'Superbike',
+    build: buildSuperbike,
+    cameraDistance: 8.5,
+    cameraHeight: 4,
+    maxLean: 0.6,
+    config: {
+      maxSpeed: 52,
+      reverseMaxSpeed: 6,
+      acceleration: 32,
+      braking: 45,
+      friction: 6,
+      turnRate: 2.5,
+      highSpeedSteering: 0.35,
+      offTrackMaxSpeed: 14,
+      offTrackDrag: 28,
+    },
+  },
+}
+
+// ---------- Player vehicle ----------
 const car = new THREE.Group()
-
-const body = new THREE.Mesh(
-  new THREE.BoxGeometry(2, 0.8, 4),
-  new THREE.MeshStandardMaterial({ color: 0x8a1538 })
-)
-body.position.y = 0.6
-car.add(body)
-
-const cabin = new THREE.Mesh(
-  new THREE.BoxGeometry(1.4, 0.6, 1.6),
-  new THREE.MeshStandardMaterial({ color: 0x2b0a14 })
-)
-cabin.position.set(0, 1.25, 0.3)
-car.add(cabin)
-
-// White stripe on the front so we can see which way the car faces
-const nose = new THREE.Mesh(
-  new THREE.BoxGeometry(1.6, 0.2, 0.3),
-  new THREE.MeshStandardMaterial({ color: 0xffffff })
-)
-nose.position.set(0, 0.7, -2.0)
-car.add(nose)
-
 scene.add(car)
 
-// ---------- Driving model ----------
-// Units: speed is in metres per second, angles in radians
-const config = {
-  maxSpeed: 40,
-  reverseMaxSpeed: 12,
-  acceleration: 18,
-  braking: 40,
-  friction: 8,
-  turnRate: 1.8,
-  offTrackMaxSpeed: 14, // about 50 km/h on sand
-  offTrackDrag: 25, // how hard the sand slows you down
-}
+let vehicle = vehicles.formula
+let config = vehicle.config
+let model = null
 
 const state = {
   speed: 0,
@@ -267,6 +387,7 @@ const state = {
 }
 
 let offTrack = false
+let started = false
 
 // ---------- Lap timing ----------
 const lap = {
@@ -283,9 +404,39 @@ function resetCar() {
   state.speed = 0
   state.heading = 0
   car.rotation.y = 0
+  if (model && model.userData.lean) model.userData.lean.rotation.z = 0
   lap.active = false
   lap.time = 0
   lap.passedHalfway = false
+}
+
+function selectVehicle(key) {
+  vehicle = vehicles[key]
+  config = vehicle.config
+
+  // Remove the old model and free its GPU memory
+  if (model) {
+    car.remove(model)
+    model.traverse((object) => {
+      if (object.geometry) object.geometry.dispose()
+      if (object.material) object.material.dispose()
+    })
+  }
+
+  model = vehicle.build()
+  car.add(model)
+
+  // Lap times from one vehicle don't mean anything on another
+  lap.count = 0
+  lap.last = null
+  lap.best = null
+  resetCar()
+}
+
+function startWith(key) {
+  selectVehicle(key)
+  started = true
+  menu.classList.add('hidden')
 }
 
 function updateLap(prevZ, dt, track) {
@@ -333,6 +484,8 @@ const keys = new Set()
 
 window.addEventListener('keydown', (event) => {
   keys.add(event.code)
+  if (event.code === 'Digit1') startWith('formula')
+  if (event.code === 'Digit2') startWith('superbike')
   if (event.code === 'KeyR') resetCar()
   if (event.code.startsWith('Arrow') || event.code === 'Space') {
     event.preventDefault() // stop the page from scrolling
@@ -340,6 +493,11 @@ window.addEventListener('keydown', (event) => {
 })
 window.addEventListener('keyup', (event) => keys.delete(event.code))
 window.addEventListener('blur', () => keys.clear()) // avoid "stuck" keys
+
+menu.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-vehicle]')
+  if (button) startWith(button.dataset.vehicle)
+})
 
 function updateCar(dt) {
   const throttle = keys.has('KeyW') || keys.has('ArrowUp')
@@ -370,16 +528,26 @@ function updateCar(dt) {
     config.maxSpeed
   )
 
-  // Steering only works while moving, and flips when reversing (like a real car)
+  // Steering only works while moving, and flips when reversing (like a real car).
+  // At high speed some steering is lost, so fast corners need earlier braking.
   const steerInput = (left ? 1 : 0) - (right ? 1 : 0)
   const speedFactor = Math.min(Math.abs(state.speed) / 10, 1)
   const direction = state.speed >= 0 ? 1 : -1
-  state.heading += steerInput * config.turnRate * speedFactor * direction * dt
+  const highSpeedLoss =
+    1 - config.highSpeedSteering * Math.min(Math.abs(state.speed) / config.maxSpeed, 1)
+  state.heading += steerInput * config.turnRate * speedFactor * highSpeedLoss * direction * dt
 
   // Move along the direction the car is facing
   car.position.x += -Math.sin(state.heading) * state.speed * dt
   car.position.z += -Math.cos(state.heading) * state.speed * dt
   car.rotation.y = state.heading
+
+  // The bike leans into the turn (and smoothly straightens up again)
+  const lean = model.userData.lean
+  if (lean) {
+    const target = steerInput * vehicle.maxLean * speedFactor
+    lean.rotation.z += (target - lean.rotation.z) * (1 - Math.exp(-8 * dt))
+  }
 }
 
 // ---------- Chase camera ----------
@@ -389,9 +557,9 @@ const lookTarget = new THREE.Vector3()
 function updateCamera(dt) {
   // Aim for a point behind and above the car
   cameraTarget.set(
-    car.position.x + Math.sin(state.heading) * 10,
-    car.position.y + 5,
-    car.position.z + Math.cos(state.heading) * 10
+    car.position.x + Math.sin(state.heading) * vehicle.cameraDistance,
+    car.position.y + vehicle.cameraHeight,
+    car.position.z + Math.cos(state.heading) * vehicle.cameraDistance
   )
   // Frame-rate independent smoothing: glide toward the target
   camera.position.lerp(cameraTarget, 1 - Math.exp(-5 * dt))
@@ -413,6 +581,7 @@ window.addEventListener('resize', () => {
 })
 
 // ---------- Game loop ----------
+selectVehicle('formula') // a car is visible behind the menu
 const clock = new THREE.Clock()
 
 function animate() {
@@ -421,17 +590,21 @@ function animate() {
   // dt = seconds since the last frame; capped so a lag spike can't teleport the car
   const dt = Math.min(clock.getDelta(), 0.05)
 
-  const prevZ = car.position.z
-  updateCar(dt)
+  // The game stays paused until a vehicle has been chosen
+  if (started) {
+    const prevZ = car.position.z
+    updateCar(dt)
 
-  const track = nearestTrack(car.position.x, car.position.z)
-  offTrack = track.distance > OFF_TRACK_DISTANCE
-  updateLap(prevZ, dt, track)
+    const track = nearestTrack(car.position.x, car.position.z)
+    offTrack = track.distance > OFF_TRACK_DISTANCE
+    updateLap(prevZ, dt, track)
+  }
   updateCamera(dt)
 
   // HUD
   hud.textContent = `${Math.round(Math.abs(state.speed) * 3.6)} km/h`
-  warning.classList.toggle('show', offTrack)
+  warning.classList.toggle('show', started && offTrack)
+  vehicleEl.textContent = vehicle.name
   lapCountEl.textContent = lap.active ? String(lap.count + 1) : '-'
   lapTimeEl.textContent = lap.active ? formatTime(lap.time) : '--:--.---'
   lapLastEl.textContent = formatTime(lap.last)
