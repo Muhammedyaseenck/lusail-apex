@@ -11,8 +11,36 @@ app.appendChild(hud)
 
 const hint = document.createElement('div')
 hint.id = 'hint'
-hint.textContent = 'W / A / S / D or arrow keys to drive'
+hint.textContent = 'W / A / S / D or arrows to drive  |  R to reset'
 app.appendChild(hint)
+
+const warning = document.createElement('div')
+warning.id = 'warning'
+warning.textContent = 'OFF TRACK'
+app.appendChild(warning)
+
+const lapPanel = document.createElement('div')
+lapPanel.id = 'laps'
+lapPanel.innerHTML = `
+  <div><span>LAP</span><b id="lap-count">-</b></div>
+  <div><span>TIME</span><b id="lap-time">--:--.---</b></div>
+  <div><span>LAST</span><b id="lap-last">--:--.---</b></div>
+  <div><span>BEST</span><b id="lap-best">--:--.---</b></div>
+`
+app.appendChild(lapPanel)
+
+const lapCountEl = lapPanel.querySelector('#lap-count')
+const lapTimeEl = lapPanel.querySelector('#lap-time')
+const lapLastEl = lapPanel.querySelector('#lap-last')
+const lapBestEl = lapPanel.querySelector('#lap-best')
+
+// Turns seconds into m:ss.mmm
+function formatTime(seconds) {
+  if (seconds === null) return '--:--.---'
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds - minutes * 60
+  return `${minutes}:${rest.toFixed(3).padStart(6, '0')}`
+}
 
 // ---------- Scene, camera, renderer ----------
 const scene = new THREE.Scene()
@@ -48,6 +76,7 @@ scene.add(ground)
 
 // ---------- Track ----------
 const TRACK_WIDTH = 14
+const OFF_TRACK_DISTANCE = TRACK_WIDTH / 2 + 0.5
 
 // Control points as [x, z] in metres. -Z is "north", so the first
 // straight runs north through the origin and the lap runs clockwise.
@@ -131,27 +160,46 @@ scene.add(buildRibbon(trackCurve, SEGMENTS, TRACK_WIDTH / 2 - 0.5, 0.6, 0xffffff
 scene.add(buildRibbon(trackCurve, SEGMENTS, -(TRACK_WIDTH / 2 - 0.5), 0.6, 0xffffff, 0.08))
 
 // Start / finish line, just ahead of where the car starts
+const START_LINE_Z = -10
 const startLine = new THREE.Mesh(
   new THREE.BoxGeometry(TRACK_WIDTH, 0.04, 1.5),
   new THREE.MeshStandardMaterial({ color: 0xffffff })
 )
-startLine.position.set(0, 0.1, -10)
+startLine.position.set(0, 0.1, START_LINE_Z)
 scene.add(startLine)
 
-// ---------- Trackside cone markers (kept off the road) ----------
-const trackSamples = trackCurve.getSpacedPoints(300)
+// ---------- Track queries ----------
+// 1000 evenly spaced points along the centreline. We use them to answer:
+// "how far is the car from the road, and how far around the lap is it?"
+const SAMPLE_COUNT = 1000
+const trackSamples = trackCurve.getSpacedPoints(SAMPLE_COUNT).slice(0, SAMPLE_COUNT)
 
-function distanceToTrack(x, z) {
-  let best = Infinity
-  for (const p of trackSamples) {
-    const dx = p.x - x
-    const dz = p.z - z
+function nearestTrack(x, z) {
+  let bestIndex = 0
+  let bestSq = Infinity
+  for (let i = 0; i < SAMPLE_COUNT; i++) {
+    const dx = trackSamples[i].x - x
+    const dz = trackSamples[i].z - z
     const d = dx * dx + dz * dz
-    if (d < best) best = d
+    if (d < bestSq) {
+      bestSq = d
+      bestIndex = i
+    }
   }
-  return Math.sqrt(best)
+  return { index: bestIndex, distance: Math.sqrt(bestSq) }
 }
 
+// Distance between two sample indices, wrapping around the loop
+function circularDistance(a, b) {
+  const d = Math.abs(a - b)
+  return Math.min(d, SAMPLE_COUNT - d)
+}
+
+// A checkpoint on the opposite side of the circuit from the start line
+const START_INDEX = nearestTrack(0, START_LINE_Z).index
+const HALFWAY_INDEX = (START_INDEX + SAMPLE_COUNT / 2) % SAMPLE_COUNT
+
+// ---------- Trackside cone markers (kept off the road) ----------
 // InstancedMesh draws many copies of one shape in a single draw call
 const spacing = 25
 const range = 500
@@ -165,7 +213,7 @@ const matrix = new THREE.Matrix4()
 let markerCount = 0
 for (let x = -range; x <= range; x += spacing) {
   for (let z = -range; z <= range; z += spacing) {
-    if (distanceToTrack(x, z) < TRACK_WIDTH / 2 + 8) continue // keep the road clear
+    if (nearestTrack(x, z).distance < TRACK_WIDTH / 2 + 8) continue // keep the road clear
     matrix.setPosition(x, 0.8, z)
     markers.setMatrixAt(markerCount++, matrix)
   }
@@ -200,19 +248,6 @@ car.add(nose)
 
 scene.add(car)
 
-// ---------- Input ----------
-// We store which keys are currently held down, and read them every frame
-const keys = new Set()
-
-window.addEventListener('keydown', (event) => {
-  keys.add(event.code)
-  if (event.code.startsWith('Arrow') || event.code === 'Space') {
-    event.preventDefault() // stop the page from scrolling
-  }
-})
-window.addEventListener('keyup', (event) => keys.delete(event.code))
-window.addEventListener('blur', () => keys.clear()) // avoid "stuck" keys
-
 // ---------- Driving model ----------
 // Units: speed is in metres per second, angles in radians
 const config = {
@@ -222,12 +257,89 @@ const config = {
   braking: 40,
   friction: 8,
   turnRate: 1.8,
+  offTrackMaxSpeed: 14, // about 50 km/h on sand
+  offTrackDrag: 25, // how hard the sand slows you down
 }
 
 const state = {
   speed: 0,
   heading: 0, // 0 = facing -Z, which is "forward" in Three.js
 }
+
+let offTrack = false
+
+// ---------- Lap timing ----------
+const lap = {
+  active: false, // becomes true when we first cross the start line
+  time: 0, // seconds on the current lap
+  count: 0, // completed laps
+  last: null,
+  best: null,
+  passedHalfway: false,
+}
+
+function resetCar() {
+  car.position.set(0, 0, 0)
+  state.speed = 0
+  state.heading = 0
+  car.rotation.y = 0
+  lap.active = false
+  lap.time = 0
+  lap.passedHalfway = false
+}
+
+function updateLap(prevZ, dt, track) {
+  const x = car.position.x
+  const z = car.position.z
+
+  // Tick the checkpoint on the far side of the circuit
+  if (lap.active && circularDistance(track.index, HALFWAY_INDEX) < 30) {
+    lap.passedHalfway = true
+  }
+
+  // Did we cross the start line heading north (-Z) during this frame?
+  const crossed =
+    prevZ > START_LINE_Z && z <= START_LINE_Z && Math.abs(x) < TRACK_WIDTH / 2
+
+  if (crossed) {
+    // What fraction of this frame passed before the line was crossed
+    const fraction = (prevZ - START_LINE_Z) / (prevZ - z)
+
+    if (!lap.active) {
+      // First crossing: start the clock
+      lap.active = true
+      lap.time = dt * (1 - fraction)
+      lap.passedHalfway = false
+    } else if (lap.passedHalfway) {
+      // A valid lap: we went round the whole circuit
+      const finished = lap.time + dt * fraction
+      lap.last = finished
+      lap.best = lap.best === null ? finished : Math.min(lap.best, finished)
+      lap.count += 1
+      lap.time = dt * (1 - fraction)
+      lap.passedHalfway = false
+    } else {
+      // Crossed without doing the lap (for example driving back and forth)
+      lap.time += dt
+    }
+  } else if (lap.active) {
+    lap.time += dt
+  }
+}
+
+// ---------- Input ----------
+// We store which keys are currently held down, and read them every frame
+const keys = new Set()
+
+window.addEventListener('keydown', (event) => {
+  keys.add(event.code)
+  if (event.code === 'KeyR') resetCar()
+  if (event.code.startsWith('Arrow') || event.code === 'Space') {
+    event.preventDefault() // stop the page from scrolling
+  }
+})
+window.addEventListener('keyup', (event) => keys.delete(event.code))
+window.addEventListener('blur', () => keys.clear()) // avoid "stuck" keys
 
 function updateCar(dt) {
   const throttle = keys.has('KeyW') || keys.has('ArrowUp')
@@ -245,6 +357,12 @@ function updateCar(dt) {
     const drag = config.friction * dt
     if (Math.abs(state.speed) <= drag) state.speed = 0
     else state.speed -= Math.sign(state.speed) * drag
+  }
+
+  // Sand: if we are above the off-track speed limit, slow down toward it
+  const topSpeed = offTrack ? config.offTrackMaxSpeed : config.maxSpeed
+  if (state.speed > topSpeed) {
+    state.speed = Math.max(topSpeed, state.speed - config.offTrackDrag * dt)
   }
   state.speed = THREE.MathUtils.clamp(
     state.speed,
@@ -303,10 +421,22 @@ function animate() {
   // dt = seconds since the last frame; capped so a lag spike can't teleport the car
   const dt = Math.min(clock.getDelta(), 0.05)
 
+  const prevZ = car.position.z
   updateCar(dt)
+
+  const track = nearestTrack(car.position.x, car.position.z)
+  offTrack = track.distance > OFF_TRACK_DISTANCE
+  updateLap(prevZ, dt, track)
   updateCamera(dt)
 
+  // HUD
   hud.textContent = `${Math.round(Math.abs(state.speed) * 3.6)} km/h`
+  warning.classList.toggle('show', offTrack)
+  lapCountEl.textContent = lap.active ? String(lap.count + 1) : '-'
+  lapTimeEl.textContent = lap.active ? formatTime(lap.time) : '--:--.---'
+  lapLastEl.textContent = formatTime(lap.last)
+  lapBestEl.textContent = formatTime(lap.best)
+
   renderer.render(scene, camera)
 }
 
