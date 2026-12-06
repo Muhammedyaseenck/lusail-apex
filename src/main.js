@@ -22,7 +22,7 @@ scene.fog = new THREE.Fog(0x87b5e8, 40, 150)
 const camera = new THREE.PerspectiveCamera(
   60,
   window.innerWidth / window.innerHeight,
-  0.1,
+  0.5,
   500
 )
 camera.position.set(0, 6, 12)
@@ -46,7 +46,112 @@ const ground = new THREE.Mesh(
 ground.rotation.x = -Math.PI / 2
 scene.add(ground)
 
-// ---------- Cone markers (so we can feel the motion) ----------
+// ---------- Track ----------
+const TRACK_WIDTH = 14
+
+// Control points as [x, z] in metres. -Z is "north", so the first
+// straight runs north through the origin and the lap runs clockwise.
+const controlPoints = [
+  [0, 150],
+  [0, 0],
+  [0, -150],
+  [0, -300],
+  [30, -380],
+  [110, -420],
+  [200, -400],
+  [260, -340],
+  [250, -260],
+  [190, -220],
+  [170, -150],
+  [230, -90],
+  [320, -80],
+  [400, -20],
+  [390, 70],
+  [320, 120],
+  [250, 200],
+  [180, 300],
+  [80, 330],
+  [-20, 300],
+  [-60, 230],
+].map(([x, z]) => new THREE.Vector3(x, 0, z))
+
+// A smooth closed curve that passes through every control point
+const trackCurve = new THREE.CatmullRomCurve3(controlPoints, true, 'centripetal')
+
+// Builds a flat ribbon that follows the curve.
+// offset = sideways shift from the centreline (positive = left of travel)
+function buildRibbon(curve, segments, offset, width, color, y) {
+  const positions = []
+  const indices = []
+  const point = new THREE.Vector3()
+  const tangent = new THREE.Vector3()
+
+  for (let i = 0; i < segments; i++) {
+    const t = i / segments
+    curve.getPointAt(t, point)
+    curve.getTangentAt(t, tangent)
+
+    // The left side of the direction of travel
+    const lx = tangent.z
+    const lz = -tangent.x
+    const leftEdge = offset + width / 2
+    const rightEdge = offset - width / 2
+
+    positions.push(point.x + lx * leftEdge, y, point.z + lz * leftEdge)
+    positions.push(point.x + lx * rightEdge, y, point.z + lz * rightEdge)
+  }
+
+  // Join each pair of vertices to the next pair with two triangles
+  for (let i = 0; i < segments; i++) {
+    const j = (i + 1) % segments
+    const a = i * 2
+    const b = i * 2 + 1
+    const c = j * 2
+    const d = j * 2 + 1
+    indices.push(a, b, c, b, d, c)
+  }
+
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geometry.setIndex(indices)
+  geometry.computeVertexNormals()
+
+  return new THREE.Mesh(
+    geometry,
+    new THREE.MeshStandardMaterial({ color, side: THREE.DoubleSide })
+  )
+}
+
+const SEGMENTS = 800
+
+// Asphalt
+scene.add(buildRibbon(trackCurve, SEGMENTS, 0, TRACK_WIDTH, 0x2f3136, 0.05))
+// White edge lines
+scene.add(buildRibbon(trackCurve, SEGMENTS, TRACK_WIDTH / 2 - 0.5, 0.6, 0xffffff, 0.08))
+scene.add(buildRibbon(trackCurve, SEGMENTS, -(TRACK_WIDTH / 2 - 0.5), 0.6, 0xffffff, 0.08))
+
+// Start / finish line, just ahead of where the car starts
+const startLine = new THREE.Mesh(
+  new THREE.BoxGeometry(TRACK_WIDTH, 0.04, 1.5),
+  new THREE.MeshStandardMaterial({ color: 0xffffff })
+)
+startLine.position.set(0, 0.1, -10)
+scene.add(startLine)
+
+// ---------- Trackside cone markers (kept off the road) ----------
+const trackSamples = trackCurve.getSpacedPoints(300)
+
+function distanceToTrack(x, z) {
+  let best = Infinity
+  for (const p of trackSamples) {
+    const dx = p.x - x
+    const dz = p.z - z
+    const d = dx * dx + dz * dz
+    if (d < best) best = d
+  }
+  return Math.sqrt(best)
+}
+
 // InstancedMesh draws many copies of one shape in a single draw call
 const spacing = 25
 const range = 500
@@ -60,7 +165,7 @@ const matrix = new THREE.Matrix4()
 let markerCount = 0
 for (let x = -range; x <= range; x += spacing) {
   for (let z = -range; z <= range; z += spacing) {
-    if (x === 0 && z === 0) continue // keep the start position clear
+    if (distanceToTrack(x, z) < TRACK_WIDTH / 2 + 8) continue // keep the road clear
     matrix.setPosition(x, 0.8, z)
     markers.setMatrixAt(markerCount++, matrix)
   }
